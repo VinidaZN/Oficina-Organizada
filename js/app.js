@@ -267,12 +267,13 @@
   }
 
   function formCad(tipo, id) {
-    const cat = tipo === 'cat';
-    const r = id ? one(`SELECT * FROM ${cat ? 'categorias' : 'fornecedores'} WHERE id=?`, [id]) : {};
-    abrir(`<form data-form="${tipo}" data-id="${id || ''}"><h2>${id ? 'Editar' : 'Novo'} ${cat ? 'categoria' : 'fornecedor'}</h2><p class="apoio">&nbsp;</p>
-      <div class="form-grade">${campo('Nome', 'nome', r.nome, 'required', 'cheio')}
-      ${cat ? '' : campo('Telefone', 'telefone', r.telefone) + campo('E-mail', 'email', r.email, 'type="email"')}</div>
-      <div class="erro" hidden></div>${rodape('Salvar')}</form>`);
+  const cat = tipo === 'cat';
+  const r = id ? one(`SELECT * FROM ${cat ? 'categorias' : 'fornecedores'} WHERE id=?`, [id]) : {};
+  const titulo = id ? `Editar ${cat ? 'categoria' : 'fornecedor'}` : (cat ? 'Nova categoria' : 'Novo fornecedor');
+  abrir(`<form data-form="${tipo}" data-id="${id || ''}"><h2>${titulo}</h2><p class="apoio">&nbsp;</p>
+    <div class="form-grade">${campo('Nome', 'nome', r.nome, 'required', 'cheio')}
+    ${cat ? '' : campo('Telefone', 'telefone', r.telefone) + campo('E-mail', 'email', r.email, 'type="email"')}</div>
+    <div class="erro" hidden></div>${rodape('Salvar')}</form>`);
   }
 
   function enviar(form) {
