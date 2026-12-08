@@ -43,16 +43,76 @@
   const one = (sql, p) => q(sql, p)[0] || {};
   function run(sql, params = []) { db.run(sql, params); salvar(); }
 
+  // Gatilhos de edição/exclusão de movimentações (mesmos de sql/schema.sql); IF NOT EXISTS atualiza bancos já salvos
+  const EF = (r) => `(CASE ${r}.tipo WHEN 'entrada' THEN ${r}.quantidade ELSE -${r}.quantidade END)`;
+  const GATILHOS_MOV = [
+    `CREATE TRIGGER IF NOT EXISTS trg_mov_valida_upd BEFORE UPDATE OF peca_id, tipo, quantidade ON movimentacoes
+     BEGIN
+       SELECT RAISE(ABORT, 'Edição bloqueada, o estoque da peça ficaria negativo.')
+        WHERE EXISTS (SELECT 1 FROM pecas WHERE id IN (OLD.peca_id, NEW.peca_id)
+          AND estoque - CASE WHEN id = OLD.peca_id THEN ${EF('OLD')} ELSE 0 END + CASE WHEN id = NEW.peca_id THEN ${EF('NEW')} ELSE 0 END < 0);
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_mov_aplica_upd AFTER UPDATE OF peca_id, tipo, quantidade ON movimentacoes
+     BEGIN
+       UPDATE pecas
+          SET estoque = estoque - CASE WHEN id = OLD.peca_id THEN ${EF('OLD')} ELSE 0 END + CASE WHEN id = NEW.peca_id THEN ${EF('NEW')} ELSE 0 END
+        WHERE id IN (OLD.peca_id, NEW.peca_id);
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_mov_valida_del BEFORE DELETE ON movimentacoes
+     WHEN EXISTS (SELECT 1 FROM pecas WHERE id = OLD.peca_id)
+     BEGIN
+       SELECT RAISE(ABORT, 'Exclusão bloqueada, o estoque da peça ficaria negativo.')
+        WHERE (SELECT estoque FROM pecas WHERE id = OLD.peca_id) - ${EF('OLD')} < 0;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_mov_aplica_del AFTER DELETE ON movimentacoes
+     BEGIN
+       UPDATE pecas SET estoque = estoque - ${EF('OLD')} WHERE id = OLD.peca_id;
+     END`,
+  ];
+  function garantirGatilhos() { GATILHOS_MOV.forEach(g => db.run(g)); salvar(); }
+
+  // várias escritas como uma só: ou entram todas, ou nenhuma
+  function tx(fn) {
+    db.run('BEGIN');
+    try { fn(); db.run('COMMIT'); } catch (err) { db.run('ROLLBACK'); throw err; }
+    salvar();
+  }
+
   async function iniciar() {
     SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
     let bytes = null;
     try { const b = localStorage.getItem(KEY); if (b) bytes = fromB64(b); } catch (_) {}
-    if (bytes) { db = new SQL.Database(bytes); db.run('PRAGMA foreign_keys = ON'); return; }
+    if (bytes) { db = new SQL.Database(bytes); db.run('PRAGMA foreign_keys = ON'); garantirGatilhos(); return; }
     await criarBanco();
   }
   async function criarBanco() {
     const [schema, seed] = await Promise.all(['sql/schema.sql', 'sql/seed.sql'].map(u => fetch(u).then(r => r.text())));
-    db = new SQL.Database(); db.run(schema); db.run(seed); salvar();
+    db = new SQL.Database(); db.run(schema); db.run(seed); garantirGatilhos();
+  }
+
+  /* ---------- perfil (ADM x Balcão) e dados da loja ---------- */
+  const K_PERFIL = 'autopecas.perfil', K_LOJA = 'autopecas.loja';
+  const lerLS = (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } };
+  const gravarLS = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+  let perfil = lerLS(K_PERFIL) === 'balcao' ? 'balcao' : 'adm';   // ADM é o padrão
+  const adm = () => perfil === 'adm';
+  const elNome = $('.barra__nome'), elSub = $('.barra__sub'), elPerfil = $('.perfil');
+  const LOJA0 = { nome: elNome ? elNome.textContent : '', sub: elSub ? elSub.textContent : '' };
+  const loja = () => { try { return { ...LOJA0, ...JSON.parse(lerLS(K_LOJA) || '{}') }; } catch (_) { return { ...LOJA0 }; } };
+
+  function aplicarLoja() {
+    const l = loja();
+    if (elNome) elNome.textContent = l.nome;
+    if (elSub) elSub.textContent = l.sub;
+  }
+  function aplicarPerfil() {
+    if (!elPerfil) return;
+    const A = adm(), partes = [...elPerfil.children];
+    const av = elPerfil.querySelector('[class*="avatar"]') || partes[0] || elPerfil.appendChild(document.createElement('span'));
+    const tx = partes.filter(x => x !== av && !x.contains(av)).pop() || elPerfil.appendChild(document.createElement('span'));
+    av.textContent = A ? 'ADM' : 'OO';
+    tx.textContent = A ? 'Administrador' : 'Balcão';
+    elPerfil.title = 'Perfil e configurações';
   }
 
   /* ---------- estado e roteamento ---------- */
@@ -93,7 +153,11 @@
     LEFT JOIN categorias c ON c.id=p.categoria_id LEFT JOIN fornecedores f ON f.id=p.fornecedor_id`;
 
   /* ---------- páginas ---------- */
+  const acoesMov = (m) => `<td class="acoes"><button class="botao botao--calmo mini" data-acao="editar-mov" data-id="${m.id}" aria-label="Editar movimentação de ${e(m.nome)}" title="Editar">${ic('editar')}</button>
+    <button class="botao botao--perigo mini" data-acao="excluir-mov" data-id="${m.id}" aria-label="Excluir movimentação de ${e(m.nome)}" title="Excluir">${ic('lixo')}</button></td>`;
+
   function paginaPainel() {
+    const A = adm();
     const k = one(`SELECT COUNT(*) pecas, COALESCE(SUM(estoque),0) un, COALESCE(SUM(estoque*preco_custo),0) custo,
                    COALESCE(SUM(estoque*preco_venda),0) venda FROM pecas`);
     const baixas = q('SELECT * FROM vw_reposicao ORDER BY estoque ASC, nome LIMIT 8');
@@ -117,16 +181,20 @@
     <section class="grade-2">
       <div class="cartao">
         <div class="cartao__cabeca"><div><h2 class="cartao__titulo">Pedem reposição</h2><p class="cartao__apoio">As que estão no mínimo ou abaixo dele.</p></div><a class="cartao__link" href="#pecas">Ver peças</a></div>
-        ${baixas.length ? `<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Peça</th><th class="num">Estoque</th><th class="num">Comprar</th></tr></thead><tbody>
+        ${baixas.length ? `<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Peça</th><th class="num">Estoque</th><th class="num">Comprar</th><th>Ações</th></tr></thead><tbody>
           ${baixas.map(p => `<tr><td>${e(p.nome)}<span class="sub">${e(p.codigo)} · ${e(p.fornecedor || 'sem fornecedor')}</span></td>
-            <td class="num">${p.estoque} / ${p.estoque_minimo}</td><td class="num"><strong>${Math.max(p.sugestao_compra, 1)}</strong></td></tr>`).join('')}
+            <td class="num">${p.estoque} / ${p.estoque_minimo}</td><td class="num"><strong>${Math.max(p.sugestao_compra, 1)}</strong></td>
+            <td class="acoes">
+              <button class="botao botao--calmo mini" data-acao="repor" data-id="${p.id}" data-qtd="${Math.max(p.sugestao_compra, 1)}" aria-label="Repor ${e(p.nome)}" title="Reposição rápida (entrada)">${ic('mais')}</button>
+              ${A ? `<button class="botao botao--calmo mini" data-acao="editar-peca" data-id="${p.id}" aria-label="Editar ${e(p.nome)}" title="Editar">${ic('editar')}</button>` : ''}
+            </td></tr>`).join('')}
           </tbody></table></div>`
           : vazio('caixa', 'Nada pedindo reposição', 'Quando uma peça chegar ao estoque mínimo, ela aparece aqui com a quantidade sugerida para comprar.')}
       </div>
       <div class="cartao">
         <div class="cartao__cabeca"><div><h2 class="cartao__titulo">Últimas movimentações</h2><p class="cartao__apoio">Entradas e saídas mais recentes.</p></div><a class="cartao__link" href="#mov">Ver todas</a></div>
         ${movs.length ? `<table class="tabela"><tbody>${movs.map(m => `<tr><td>${e(m.nome)}<span class="sub">${dataBr(m.criado_em)} · ${e(m.motivo || '—')}</span></td>
-            <td class="num"><span class="selo selo--${m.tipo}">${m.tipo === 'entrada' ? '+' : '−'}${m.quantidade}</span></td></tr>`).join('')}</tbody></table>`
+            <td class="num"><span class="selo selo--${m.tipo}">${m.tipo === 'entrada' ? '+' : '−'}${m.quantidade}</span></td>${A ? acoesMov(m) : ''}</tr>`).join('')}</tbody></table>`
           : vazio('mov', 'Nenhuma movimentação ainda', 'Dê entrada ou saída em uma peça e o histórico começa aqui.')}
       </div>
     </section>
@@ -141,6 +209,7 @@
   }
 
   function paginaPecas() {
+    const A = adm();
     const cats = q('SELECT c.id, c.nome, COUNT(p.id) n FROM categorias c LEFT JOIN pecas p ON p.categoria_id=c.id GROUP BY c.id ORDER BY c.nome');
     const total = one('SELECT COUNT(*) n FROM pecas').n;
     let lista = q(SQL_PECAS + (st.cat ? ' WHERE p.categoria_id = ?' : '') + ' ORDER BY p.nome', st.cat ? [st.cat] : []);
@@ -157,8 +226,8 @@
         <td>${situacao(p)}</td>
         <td class="acoes">
           <button class="botao botao--calmo mini" data-acao="mov" data-id="${p.id}" aria-label="Movimentar ${e(p.nome)}" title="Entrada / saída">${ic('mov')}</button>
-          <button class="botao botao--calmo mini" data-acao="editar-peca" data-id="${p.id}" aria-label="Editar ${e(p.nome)}" title="Editar">${ic('editar')}</button>
-          <button class="botao botao--perigo mini" data-acao="excluir-peca" data-id="${p.id}" aria-label="Excluir ${e(p.nome)}" title="Excluir">${ic('lixo')}</button>
+          ${A ? `<button class="botao botao--calmo mini" data-acao="editar-peca" data-id="${p.id}" aria-label="Editar ${e(p.nome)}" title="Editar">${ic('editar')}</button>
+          <button class="botao botao--perigo mini" data-acao="excluir-peca" data-id="${p.id}" aria-label="Excluir ${e(p.nome)}" title="Excluir">${ic('lixo')}</button>` : ''}
         </td></tr>`).join('')}</tbody></table></div>`
       : total === 0
         ? vazio('pecas', 'Nenhuma peça cadastrada ainda', 'Cadastre a primeira peça com código, local na prateleira e estoque mínimo.', `<button class="botao botao--acao" data-acao="nova-peca">${ic('mais')}Nova peça</button>`)
@@ -174,17 +243,18 @@
   }
 
   function paginaMov() {
+    const A = adm();
     const lista = q(`SELECT m.*, p.nome, p.codigo FROM movimentacoes m JOIN pecas p ON p.id=m.peca_id ORDER BY m.id DESC LIMIT 200`);
     return cabecalho('Movimentações', 'Cada entrada e saída fica registrada — o estoque da peça se acerta sozinho.') + `
-      <div class="cartao">${lista.length ? `<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Quando</th><th>Peça</th><th>Tipo</th><th class="num">Qtd.</th><th>Motivo</th></tr></thead><tbody>
+      <div class="cartao">${lista.length ? `<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Quando</th><th>Peça</th><th>Tipo</th><th class="num">Qtd.</th><th>Motivo</th>${A ? '<th>Ações</th>' : ''}</tr></thead><tbody>
         ${lista.map(m => `<tr><td>${dataBr(m.criado_em)}</td><td>${e(m.nome)}<span class="sub">${e(m.codigo)}</span></td>
-          <td><span class="selo selo--${m.tipo}">${m.tipo === 'entrada' ? 'Entrada' : 'Saída'}</span></td><td class="num">${m.quantidade}</td><td>${e(m.motivo || '—')}</td></tr>`).join('')}
+          <td><span class="selo selo--${m.tipo}">${m.tipo === 'entrada' ? 'Entrada' : 'Saída'}</span></td><td class="num">${m.quantidade}</td><td>${e(m.motivo || '—')}</td>${A ? acoesMov(m) : ''}</tr>`).join('')}
         </tbody></table></div>`
         : vazio('mov', 'Nenhuma movimentação registrada', 'Abra uma peça e use o botão de entrada/saída para começar o histórico.', `<a class="botao botao--acao" href="#pecas">Ir para peças</a>`)}</div>`;
   }
 
   function paginaCadastro(tipo) {
-    const cat = tipo === 'cat';
+    const cat = tipo === 'cat', A = adm();
     const lista = cat
       ? q('SELECT c.id, c.nome, COUNT(p.id) n FROM categorias c LEFT JOIN pecas p ON p.categoria_id=c.id GROUP BY c.id ORDER BY c.nome')
       : q('SELECT f.*, COUNT(p.id) n FROM fornecedores f LEFT JOIN pecas p ON p.fornecedor_id=f.id GROUP BY f.id ORDER BY f.nome');
@@ -192,10 +262,10 @@
     return cabecalho(cat ? 'Categorias' : 'Fornecedores',
       cat ? 'Os grupos que organizam o catálogo: freios, motor, suspensão.' : 'Quem abastece a loja — e o contato para pedir reposição.',
       `<button class="botao botao--acao" data-acao="novo-${tipo}">${ic('mais')}${novo}</button>`) + `
-      <div class="cartao">${lista.length ? `<table class="tabela"><thead><tr><th>Nome</th>${cat ? '' : '<th>Telefone</th><th>E-mail</th>'}<th class="num">Peças</th><th>Ações</th></tr></thead><tbody>
+      <div class="cartao">${lista.length ? `<table class="tabela"><thead><tr><th>Nome</th>${cat ? '' : '<th>Telefone</th><th>E-mail</th>'}<th class="num">Peças</th>${A ? '<th>Ações</th>' : ''}</tr></thead><tbody>
         ${lista.map(r => `<tr><td>${e(r.nome)}</td>${cat ? '' : `<td>${e(r.telefone || '—')}</td><td>${e(r.email || '—')}</td>`}<td class="num">${r.n}</td>
-          <td class="acoes"><button class="botao botao--calmo mini" data-acao="editar-${tipo}" data-id="${r.id}" aria-label="Editar ${e(r.nome)}">${ic('editar')}</button>
-          <button class="botao botao--perigo mini" data-acao="excluir-${tipo}" data-id="${r.id}" aria-label="Excluir ${e(r.nome)}">${ic('lixo')}</button></td></tr>`).join('')}
+          ${A ? `<td class="acoes"><button class="botao botao--calmo mini" data-acao="editar-${tipo}" data-id="${r.id}" aria-label="Editar ${e(r.nome)}">${ic('editar')}</button>
+          <button class="botao botao--perigo mini" data-acao="excluir-${tipo}" data-id="${r.id}" aria-label="Excluir ${e(r.nome)}">${ic('lixo')}</button></td>` : ''}</tr>`).join('')}
         </tbody></table>`
         : vazio(cat ? 'cat' : 'forn', cat ? 'Nenhuma categoria cadastrada ainda' : 'Nenhum fornecedor cadastrado ainda',
           cat ? 'Crie categorias para agrupar as peças e filtrar rápido no balcão.' : 'Cadastre quem vende para você e vincule às peças.',
@@ -239,7 +309,7 @@
     const p = id ? one('SELECT * FROM pecas WHERE id=?', [id]) : {};
     const cats = q('SELECT * FROM categorias ORDER BY nome'), fors = q('SELECT * FROM fornecedores ORDER BY nome');
     abrir(`<form data-form="peca" data-id="${id || ''}"><h2>${id ? 'Editar peça' : 'Nova peça'}</h2>
-      <p class="apoio">${id ? 'O estoque muda só por entradas e saídas.' : 'Se já tem unidades guardadas, informe — elas entram como estoque inicial.'}</p>
+      <p class="apoio">${id ? (adm() ? 'Mudar o estoque atual registra um ajuste manual no histórico.' : 'O estoque muda só por entradas e saídas.') : 'Se já tem unidades guardadas, informe — elas entram como estoque inicial.'}</p>
       <div class="form-grade">
         ${campo('Código', 'codigo', p.codigo, 'required maxlength="30"')}
         ${campo('Marca', 'marca', p.marca)}
@@ -251,19 +321,19 @@
         ${campo('Estoque mínimo', 'estoque_minimo', p.estoque_minimo ?? 0, 'type="number" min="0" required')}
         ${campo('Preço de custo (R$)', 'preco_custo', p.preco_custo ?? 0, 'type="number" min="0" step="0.01" required')}
         ${campo('Preço de venda (R$)', 'preco_venda', p.preco_venda ?? 0, 'type="number" min="0" step="0.01" required')}
-        ${id ? '' : campo('Estoque inicial', 'estoque', 0, 'type="number" min="0"')}
+        ${id ? (adm() ? campo('Estoque atual', 'estoque', p.estoque ?? 0, 'type="number" min="0" step="1" required') : '') : campo('Estoque inicial', 'estoque', 0, 'type="number" min="0"')}
       </div><div class="erro" hidden></div>${rodape('Salvar peça')}</form>`);
   }
 
-  function formMov(id) {
-    const p = one('SELECT * FROM pecas WHERE id=?', [id]);
-    abrir(`<form data-form="mov" data-id="${id}"><h2>Movimentar estoque</h2>
-      <p class="apoio">${e(p.nome)} · <span class="cod">${e(p.codigo)}</span> — hoje ${p.estoque} un.</p>
+  function formMov(id, pre = {}, movId = '') {
+    const p = one('SELECT * FROM pecas WHERE id=?', [id]), tp = pre.tipo === 'saida' ? 'saida' : 'entrada';
+    abrir(`<form data-form="mov" data-id="${id}" data-mov="${movId}"><h2>${movId ? 'Editar movimentação' : 'Movimentar estoque'}</h2>
+      <p class="apoio">${e(p.nome)} · <span class="cod">${e(p.codigo)}</span> — hoje ${p.estoque} un.${movId ? ' O saldo é recalculado ao salvar.' : ''}</p>
       <div class="form-grade">
-        <label class="campo"><span class="campo__rotulo">Tipo</span><select name="tipo"><option value="entrada">Entrada (compra, devolução)</option><option value="saida">Saída (venda, perda)</option></select></label>
-        ${campo('Quantidade', 'quantidade', 1, 'type="number" min="1" required')}
-        ${campo('Motivo', 'motivo', '', 'placeholder="Venda balcão, compra NF 1234…"', 'cheio')}
-      </div><div class="erro" hidden></div>${rodape('Registrar')}</form>`);
+        <label class="campo"><span class="campo__rotulo">Tipo</span><select name="tipo"><option value="entrada" ${tp === 'entrada' ? 'selected' : ''}>Entrada (compra, devolução)</option><option value="saida" ${tp === 'saida' ? 'selected' : ''}>Saída (venda, perda)</option></select></label>
+        ${campo('Quantidade', 'quantidade', pre.quantidade ?? 1, 'type="number" min="1" required')}
+        ${campo('Motivo', 'motivo', pre.motivo ?? '', 'placeholder="Venda balcão, compra NF 1234…"', 'cheio')}
+      </div><div class="erro" hidden></div>${rodape(movId ? 'Salvar' : 'Registrar')}</form>`);
   }
 
   function formCad(tipo, id) {
@@ -276,20 +346,53 @@
     <div class="erro" hidden></div>${rodape('Salvar')}</form>`);
   }
 
+  function formPerfil() {
+    const A = adm(), l = loja();
+    abrir(`<form data-form="perfil"><h2>Perfil e configurações</h2>
+      <p class="apoio">${A ? 'ADM edita tudo, inclusive os dados da loja.' : 'Balcão consulta tudo e registra entradas e saídas.'}</p>
+      <div class="form-grade">
+        <label class="campo cheio"><span class="campo__rotulo">Perfil</span><select name="perfil">
+          <option value="adm" ${A ? 'selected' : ''}>ADM · Administrador</option>
+          <option value="balcao" ${A ? '' : 'selected'}>OO · Balcão</option></select></label>
+        ${A ? campo('Nome da loja', 'loja_nome', l.nome, `maxlength="60" placeholder="${e(LOJA0.nome)}"`, 'cheio') + campo('Subtítulo', 'loja_sub', l.sub, `maxlength="80" placeholder="${e(LOJA0.sub)}"`, 'cheio') : ''}
+      </div><div class="erro" hidden></div>${rodape('Salvar')}</form>`);
+  }
+
   function enviar(form) {
     const d = Object.fromEntries(new FormData(form)), id = form.dataset.id, tipo = form.dataset.form;
     const nul = (v) => v === '' || v == null ? null : v;
     try {
-      if (tipo === 'peca') {
+      if ((tipo === 'mov' ? form.dataset.mov : id) && !adm()) throw new Error('Edição disponível apenas no modo ADM.');
+      if (tipo === 'perfil') {
+        if (adm() && 'loja_nome' in d) {
+          const l = {}, n = d.loja_nome.trim(), s = d.loja_sub.trim();
+          if (n) l.nome = n;
+          if (s) l.sub = s;            // campo vazio volta ao texto original da página
+          gravarLS(K_LOJA, JSON.stringify(l)); aplicarLoja();
+        }
+        perfil = d.perfil === 'balcao' ? 'balcao' : 'adm';
+        gravarLS(K_PERFIL, perfil); aplicarPerfil();
+      } else if (tipo === 'peca') {
         const v = [d.codigo.trim(), d.nome.trim(), nul(d.marca), nul(d.categoria_id), nul(d.fornecedor_id), nul(d.aplicacao), nul(d.localizacao), +d.preco_custo, +d.preco_venda, +d.estoque_minimo];
-        if (id) run('UPDATE pecas SET codigo=?,nome=?,marca=?,categoria_id=?,fornecedor_id=?,aplicacao=?,localizacao=?,preco_custo=?,preco_venda=?,estoque_minimo=? WHERE id=?', [...v, id]);
-        else {
+        if (id) {
+          // ADM: o saldo nunca é gravado direto — a diferença vira uma movimentação e os gatilhos aplicam a regra
+          const antes = one('SELECT estoque FROM pecas WHERE id=?', [id]).estoque;
+          const novo = d.estoque === undefined || d.estoque === '' ? antes : +d.estoque;
+          if (!Number.isInteger(novo) || novo < 0) throw new Error('Informe um estoque atual inteiro, maior ou igual a zero.');
+          const dif = novo - antes;
+          tx(() => {
+            db.run('UPDATE pecas SET codigo=?,nome=?,marca=?,categoria_id=?,fornecedor_id=?,aplicacao=?,localizacao=?,preco_custo=?,preco_venda=?,estoque_minimo=? WHERE id=?', [...v, id]);
+            if (dif !== 0) db.run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, dif > 0 ? 'entrada' : 'saida', Math.abs(dif), 'Ajuste manual (ADM)']);
+          });
+        } else {
           run('INSERT INTO pecas (codigo,nome,marca,categoria_id,fornecedor_id,aplicacao,localizacao,preco_custo,preco_venda,estoque_minimo) VALUES (?,?,?,?,?,?,?,?,?,?)', v);
           const novoId = one('SELECT last_insert_rowid() id').id;
           if (+d.estoque > 0) run("INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,'entrada',?,'Estoque inicial')", [novoId, +d.estoque]);
         }
       } else if (tipo === 'mov') {
-        run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, d.tipo, +d.quantidade, nul(d.motivo)]);
+        const mv = form.dataset.mov;
+        if (mv) run('UPDATE movimentacoes SET tipo=?,quantidade=?,motivo=? WHERE id=?', [d.tipo, +d.quantidade, nul(d.motivo), mv]);
+        else run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, d.tipo, +d.quantidade, nul(d.motivo)]);
       } else if (tipo === 'cat') {
         id ? run('UPDATE categorias SET nome=? WHERE id=?', [d.nome.trim(), id]) : run('INSERT INTO categorias (nome) VALUES (?)', [d.nome.trim()]);
       } else {
@@ -304,7 +407,7 @@
   }
 
   let tAviso;
-  function aviso(t) { const a = $('#aviso'); a.textContent = t; a.dataset.ligado = 'true'; clearTimeout(tAviso); tAviso = setTimeout(() => a.dataset.ligado = 'false', 2200); }
+  function aviso(t, ms = 2200) { const a = $('#aviso'); a.textContent = t; a.dataset.ligado = 'true'; clearTimeout(tAviso); tAviso = setTimeout(() => a.dataset.ligado = 'false', ms); }
 
   /* ---------- eventos ---------- */
   document.addEventListener('click', (ev) => {
@@ -313,9 +416,19 @@
     if (ev.target.closest('[data-fechar]')) return fechar();
     const b = ev.target.closest('[data-acao]'); if (!b) return;
     const id = b.dataset.id, a = b.dataset.acao;
+    if (/^(editar|excluir)-/.test(a) && !adm()) return aviso('Disponível apenas no modo ADM.');
     if (a === 'nova-peca') formPeca();
     else if (a === 'editar-peca') formPeca(id);
     else if (a === 'mov') formMov(id);
+    else if (a === 'repor') formMov(id, { tipo: 'entrada', quantidade: Math.max(+b.dataset.qtd || 1, 1) });
+    else if (a === 'editar-mov') { const m = one('SELECT * FROM movimentacoes WHERE id=?', [id]); if (m.id) formMov(m.peca_id, m, id); }
+    else if (a === 'excluir-mov') {
+      const m = one('SELECT m.tipo, m.quantidade, p.nome FROM movimentacoes m JOIN pecas p ON p.id=m.peca_id WHERE m.id=?', [id]);
+      if (m.nome && confirm(`Excluir a ${m.tipo === 'entrada' ? 'entrada' : 'saída'} de ${m.quantidade} un. de "${m.nome}"? O estoque da peça será recalculado.`)) {
+        try { run('DELETE FROM movimentacoes WHERE id=?', [id]); render(); aviso('Movimentação excluída.'); }
+        catch (err) { aviso(err.message.replace(/^.*?:\s*/, ''), 5000); }
+      }
+    }
     else if (a === 'limpar') { st.cat = ''; st.busca = ''; $('#busca').value = ''; render(); }
     else if (a === 'excluir-peca') {
       const p = one('SELECT nome FROM pecas WHERE id=?', [id]);
@@ -352,6 +465,15 @@
 
   /* ---------- partida ---------- */
   try { const t = localStorage.getItem('autopecas.tema'); if (t) document.documentElement.dataset.tema = t; } catch (_) {}
+  aplicarLoja(); aplicarPerfil();
+  if (elPerfil) {
+    elPerfil.setAttribute('aria-haspopup', 'dialog'); elPerfil.style.cursor = 'pointer';
+    elPerfil.addEventListener('click', formPerfil);
+    if (elPerfil.tagName !== 'BUTTON') {
+      elPerfil.setAttribute('role', 'button'); elPerfil.tabIndex = 0;
+      elPerfil.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); formPerfil(); } });
+    }
+  }
   $('#ic-lupa').innerHTML = `<path d="${ICONS.busca}"/>`;
   $('#btn-tema').innerHTML = ic('lua'); $('#btn-menu').innerHTML = ic('menu');
   $('#btn-exportar').innerHTML = ic('baixar') + 'Exportar .sqlite';
