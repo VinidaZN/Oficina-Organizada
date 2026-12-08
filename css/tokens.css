@@ -1,0 +1,127 @@
+/* ============================================================
+   PAINEL — design tokens
+   Um arquivo. Importe uma vez no topo da aplicacao.
+   Tema claro = padrao. Tema escuro = [data-tema="escuro"] no <html>.
+   ============================================================ */
+
+:root {
+  /* --- superficies (claro: papel creme, nunca branco puro no fundo) --- */
+  --fundo:            #ece9e2;   /* fundo da area de conteudo */
+  --fundo-barra:      #f4f2ed;   /* sidebar e topbar */
+  --cartao:           #fbfaf7;   /* cartoes, tabelas, paineis */
+  --cartao-topo:      #ffffff;   /* topo do gradiente sutil do cartao */
+  --campo:            #f1efe9;   /* inputs, selects, caixas read-only */
+  --borda:            #e2ded4;
+  --borda-forte:      #cfc9bb;
+  --borda-tracejada:  #ddd8cc;   /* molduras de estado vazio */
+
+  /* --- texto --- */
+  --texto:       #1c1b19;
+  --texto-medio: #56524b;
+  --texto-fraco: #8b857b;
+
+  /* --- marca / acao --- */
+  --acao:          #6d3fe0;              /* roxo dos icones ativos e links */
+  --acao-forte:    #5a2fc9;
+  --acao-suave:    #efe9fd;              /* pilula do item ativo, chips */
+  --acao-grad:     linear-gradient(135deg, #7c45e8, #6028d4);
+  --acao-grad-alt: linear-gradient(135deg, #8b5cf6, #22d3ee); /* avatar, destaques */
+
+  /* --- semanticas --- */
+  --ok:        #1f9d63;
+  --ok-suave:  #e3f4ea;
+  --aviso:     #b7791f;
+  --aviso-suave:#faf0dc;
+  --perigo:    #c0392b;
+  --perigo-suave:#fbe7e5;
+  --info:      #2563eb;
+  --info-suave:#e6edfd;
+
+  /* --- pastel dos icones de KPI (rode na ordem) --- */
+  --kpi-1: #e2f3ea;  --kpi-1-tinta: #1f9d63;
+  --kpi-2: #ece7fd;  --kpi-2-tinta: #6d3fe0;
+  --kpi-3: #e4eefc;  --kpi-3-tinta: #2563eb;
+  --kpi-4: #fdeede;  --kpi-4-tinta: #c2760c;
+
+  /* --- forma --- */
+  --r-cartao: 18px;
+  --r-campo:  12px;
+  --r-botao:  12px;
+  --r-pilula: 999px;
+
+  /* --- sombra: difusa e baixa, nunca dura --- */
+  --sombra-cartao: 0 1px 2px rgba(28,27,25,.04), 0 12px 28px -18px rgba(28,27,25,.28);
+  --sombra-flutua: 0 8px 20px -6px rgba(28,27,25,.18), 0 24px 48px -24px rgba(28,27,25,.30);
+  --sombra-acao:   0 6px 16px -6px rgba(109,63,224,.55);
+
+  /* --- ritmo --- */
+  --barra-lateral: 255px;
+  --topbar-altura: 76px;
+  --gap:  20px;
+  --pad-pagina: 40px;
+
+  /* --- tipografia --- */
+  --fonte: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fonte-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --fonte-display: "Archivo Black", "Anton", Impact, sans-serif; /* so na porta de entrada */
+}
+
+[data-tema="escuro"] {
+  --fundo:       #131218;
+  --fundo-barra: #191820;
+  --cartao:      #1f1e28;
+  --cartao-topo: #232231;
+  --campo:       #24232e;
+  --borda:       #2e2c3a;
+  --borda-forte: #423f52;
+  --borda-tracejada: #33313f;
+
+  --texto:       #f2f0f5;
+  --texto-medio: #a9a5b5;
+  --texto-fraco: #78748a;
+
+  --acao-suave:  #2a2140;
+  --ok-suave:    #14342a; --aviso-suave: #382d16; --perigo-suave: #3a1f1d; --info-suave: #16233f;
+  --kpi-1:#17332a; --kpi-2:#272040; --kpi-3:#1a2440; --kpi-4:#37281a;
+
+  --sombra-cartao: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -18px rgba(0,0,0,.8);
+  --sombra-flutua: 0 10px 30px -10px rgba(0,0,0,.7);
+}
+
+/* ============================================================
+   PORTA DE ENTRADA (login) — paleta propria, sempre escura
+   ============================================================ */
+:root {
+  --porta-fundo:   #0c0c0d;
+  --porta-tinta:   #1d1d20;   /* ruido ASCII do fundo */
+  --porta-papel:   #f4f1ea;   /* cartao off-white */
+  --porta-texto:   #14140f;
+  --porta-acao:    #3b5bab;   /* azul royal — so aqui */
+  --porta-acao-forte:#2f4a91;
+  --porta-campo:   #e0dcd2;
+}
+
+/* ============================================================
+   BASE
+   ============================================================ */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: var(--fonte);
+  background: var(--fundo);
+  color: var(--texto);
+  -webkit-font-smoothing: antialiased;
+  font-size: 15px;
+  line-height: 1.5;
+}
+a { color: var(--acao); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--acao);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
