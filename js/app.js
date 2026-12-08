@@ -358,22 +358,36 @@
       </div><div class="erro" hidden></div>${rodape('Salvar')}</form>`);
   }
 
-  function enviar(form) {
+   function enviar(form) {
     const d = Object.fromEntries(new FormData(form)), id = form.dataset.id, tipo = form.dataset.form;
-    const nul = (v) => v === '' || v == null ? null : v;
+    // Opcionais: remove espaços nas pontas e grava NULL quando sobra vazio
+    const nul = (v) => {
+      if (v == null) return null;
+      const s = typeof v === 'string' ? v.trim() : v;
+      return s === '' ? null : s;
+    };
+    // Obrigatórios: devolve o texto já sem espaços ou lança erro (cai no catch e aparece na caixa .erro)
+    const obrig = (v, msg) => {
+      const s = String(v ?? '').trim();
+      if (!s) throw new Error(msg);
+      return s;
+    };
     try {
       if ((tipo === 'mov' ? form.dataset.mov : id) && !adm()) throw new Error('Edição disponível apenas no modo ADM.');
       if (tipo === 'perfil') {
-        if (adm() && 'loja_nome' in d) {
-          const l = {}, n = d.loja_nome.trim(), s = d.loja_sub.trim();
-          if (n) l.nome = n;
-          if (s) l.sub = s;            // campo vazio volta ao texto original da página
+        // valida antes de gravar qualquer coisa (nem o perfil é alterado se o nome da loja for inválido)
+        const nomeLoja = adm() && 'loja_nome' in d ? obrig(d.loja_nome, 'O nome da loja não pode ficar vazio.') : null;
+        if (nomeLoja !== null) {
+          const l = { nome: nomeLoja }, s = nul(d.loja_sub);
+          if (s) l.sub = s;            // subtítulo vazio volta ao texto original da página
           gravarLS(K_LOJA, JSON.stringify(l)); aplicarLoja();
         }
         perfil = d.perfil === 'balcao' ? 'balcao' : 'adm';
         gravarLS(K_PERFIL, perfil); aplicarPerfil();
       } else if (tipo === 'peca') {
-        const v = [d.codigo.trim(), d.nome.trim(), nul(d.marca), nul(d.categoria_id), nul(d.fornecedor_id), nul(d.aplicacao), nul(d.localizacao), +d.preco_custo, +d.preco_venda, +d.estoque_minimo];
+        const codigo = obrig(d.codigo, 'O código da peça não pode ficar vazio.');
+        const nome = obrig(d.nome, 'O nome da peça não pode ficar vazio.');
+        const v = [codigo, nome, nul(d.marca), nul(d.categoria_id), nul(d.fornecedor_id), nul(d.aplicacao), nul(d.localizacao), +d.preco_custo, +d.preco_venda, +d.estoque_minimo];
         if (id) {
           // ADM: o saldo nunca é gravado direto — a diferença vira uma movimentação e os gatilhos aplicam a regra
           const antes = one('SELECT estoque FROM pecas WHERE id=?', [id]).estoque;
@@ -394,9 +408,11 @@
         if (mv) run('UPDATE movimentacoes SET tipo=?,quantidade=?,motivo=? WHERE id=?', [d.tipo, +d.quantidade, nul(d.motivo), mv]);
         else run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, d.tipo, +d.quantidade, nul(d.motivo)]);
       } else if (tipo === 'cat') {
-        id ? run('UPDATE categorias SET nome=? WHERE id=?', [d.nome.trim(), id]) : run('INSERT INTO categorias (nome) VALUES (?)', [d.nome.trim()]);
+        const nome = obrig(d.nome, 'O nome da categoria não pode ficar vazio.');
+        id ? run('UPDATE categorias SET nome=? WHERE id=?', [nome, id]) : run('INSERT INTO categorias (nome) VALUES (?)', [nome]);
       } else {
-        const v = [d.nome.trim(), nul(d.telefone), nul(d.email)];
+        const nome = obrig(d.nome, 'O nome do fornecedor não pode ficar vazio.');
+        const v = [nome, nul(d.telefone), nul(d.email)];
         id ? run('UPDATE fornecedores SET nome=?,telefone=?,email=? WHERE id=?', [...v, id]) : run('INSERT INTO fornecedores (nome,telefone,email) VALUES (?,?,?)', v);
       }
       fechar(); render(); aviso('Salvo.');

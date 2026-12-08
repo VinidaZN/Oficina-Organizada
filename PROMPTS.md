@@ -92,3 +92,93 @@ Perfil Balcão: os botões "Nova peça", "Nova categoria" e "Novo fornecedor" co
 Nome e subtítulo da loja: se você apagar o campo, volta o texto original da página.
 Segurança: a separação ADM/Balcão é só de interface, guardada no localStorage. Qualquer pessoa com acesso ao navegador pode trocar o perfil, então ela não protege de verdade os dados.
    CODE:app.js     CODE:schema.sql"
+
+--------------------------------------------------------------------------------------------------------------------------------------------------
+
+PROMPT 3 - "Estou finalizando as melhorias no projeto "Oficina Organizada" (HTML, CSS, JS puro e SQLite via sql.js). Anexei o arquivo js/app.js atual (que já contém o Modo ADM, edição no Painel, edição de movimentações e ajuste de estoque).
+
+Hoje, nos formulários do sistema, os campos obrigatórios dependem apenas do atributo required do HTML: se o usuário digitar apenas espaços em branco (ex.: "   "), o formulário passa na validação do navegador e grava vazio no banco ou no localStorage. Além disso, os campos opcionais salvos por nul(v) não removem espaços extras.
+
+Corrija a função enviar do arquivo anexado para:
+1. Atualizar a função auxiliar nul(v) para aplicar .trim() em strings e retornar null quando o resultado ficar vazio.
+2. Validar os campos obrigatórios após .trim() antes de gravar:
+   - peca: codigo e nome não podem ficar vazios.
+   - cat e forn: nome não pode ficar vazio.
+   - perfil (ou formulário de dados da loja, caso passe por enviar): o nome da loja não pode ficar vazio.
+3. Se algum campo obrigatório estiver vazio após .trim(), lançar um Error com mensagem clara em português para cair no bloco catch existente e aparecer na caixa .erro do modal, sem gravar no banco nem fechar o modal.
+
+Restrições obrigatórias:
+- Preserve integralmente toda a lógica já existente do Modo ADM (ajuste de estoque gerando movimentação "Ajuste manual (ADM)", edição de movimentações e dados da loja).
+- Mantenha todas as consultas SQL parametrizadas com ?.
+- Retorne apenas a função enviar atualizada (ou as funções alteradas, se o formulário de perfil usar outro handler), sem alterar o restante do arquivo."
+
+RESPOSTA 3 - "function enviar(form) {
+    const d = Object.fromEntries(new FormData(form)), id = form.dataset.id, tipo = form.dataset.form;
+    // Opcionais: remove espaços nas pontas e grava NULL quando sobra vazio
+    const nul = (v) => {
+      if (v == null) return null;
+      const s = typeof v === 'string' ? v.trim() : v;
+      return s === '' ? null : s;
+    };
+    // Obrigatórios: devolve o texto já sem espaços ou lança erro (cai no catch e aparece na caixa .erro)
+    const obrig = (v, msg) => {
+      const s = String(v ?? '').trim();
+      if (!s) throw new Error(msg);
+      return s;
+    };
+    try {
+      if ((tipo === 'mov' ? form.dataset.mov : id) && !adm()) throw new Error('Edição disponível apenas no modo ADM.');
+      if (tipo === 'perfil') {
+        // valida antes de gravar qualquer coisa (nem o perfil é alterado se o nome da loja for inválido)
+        const nomeLoja = adm() && 'loja_nome' in d ? obrig(d.loja_nome, 'O nome da loja não pode ficar vazio.') : null;
+        if (nomeLoja !== null) {
+          const l = { nome: nomeLoja }, s = nul(d.loja_sub);
+          if (s) l.sub = s;            // subtítulo vazio volta ao texto original da página
+          gravarLS(K_LOJA, JSON.stringify(l)); aplicarLoja();
+        }
+        perfil = d.perfil === 'balcao' ? 'balcao' : 'adm';
+        gravarLS(K_PERFIL, perfil); aplicarPerfil();
+      } else if (tipo === 'peca') {
+        const codigo = obrig(d.codigo, 'O código da peça não pode ficar vazio.');
+        const nome = obrig(d.nome, 'O nome da peça não pode ficar vazio.');
+        const v = [codigo, nome, nul(d.marca), nul(d.categoria_id), nul(d.fornecedor_id), nul(d.aplicacao), nul(d.localizacao), +d.preco_custo, +d.preco_venda, +d.estoque_minimo];
+        if (id) {
+          // ADM: o saldo nunca é gravado direto — a diferença vira uma movimentação e os gatilhos aplicam a regra
+          const antes = one('SELECT estoque FROM pecas WHERE id=?', [id]).estoque;
+          const novo = d.estoque === undefined || d.estoque === '' ? antes : +d.estoque;
+          if (!Number.isInteger(novo) || novo < 0) throw new Error('Informe um estoque atual inteiro, maior ou igual a zero.');
+          const dif = novo - antes;
+          tx(() => {
+            db.run('UPDATE pecas SET codigo=?,nome=?,marca=?,categoria_id=?,fornecedor_id=?,aplicacao=?,localizacao=?,preco_custo=?,preco_venda=?,estoque_minimo=? WHERE id=?', [...v, id]);
+            if (dif !== 0) db.run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, dif > 0 ? 'entrada' : 'saida', Math.abs(dif), 'Ajuste manual (ADM)']);
+          });
+        } else {
+          run('INSERT INTO pecas (codigo,nome,marca,categoria_id,fornecedor_id,aplicacao,localizacao,preco_custo,preco_venda,estoque_minimo) VALUES (?,?,?,?,?,?,?,?,?,?)', v);
+          const novoId = one('SELECT last_insert_rowid() id').id;
+          if (+d.estoque > 0) run("INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,'entrada',?,'Estoque inicial')", [novoId, +d.estoque]);
+        }
+      } else if (tipo === 'mov') {
+        const mv = form.dataset.mov;
+        if (mv) run('UPDATE movimentacoes SET tipo=?,quantidade=?,motivo=? WHERE id=?', [d.tipo, +d.quantidade, nul(d.motivo), mv]);
+        else run('INSERT INTO movimentacoes (peca_id,tipo,quantidade,motivo) VALUES (?,?,?,?)', [id, d.tipo, +d.quantidade, nul(d.motivo)]);
+      } else if (tipo === 'cat') {
+        const nome = obrig(d.nome, 'O nome da categoria não pode ficar vazio.');
+        id ? run('UPDATE categorias SET nome=? WHERE id=?', [nome, id]) : run('INSERT INTO categorias (nome) VALUES (?)', [nome]);
+      } else {
+        const nome = obrig(d.nome, 'O nome do fornecedor não pode ficar vazio.');
+        const v = [nome, nul(d.telefone), nul(d.email)];
+        id ? run('UPDATE fornecedores SET nome=?,telefone=?,email=? WHERE id=?', [...v, id]) : run('INSERT INTO fornecedores (nome,telefone,email) VALUES (?,?,?)', v);
+      }
+      fechar(); render(); aviso('Salvo.');
+    } catch (err) {
+      const box = form.querySelector('.erro'); box.hidden = false;
+      box.textContent = /UNIQUE/.test(err.message) ? 'Já existe um registro com esse código ou nome.' : err.message.replace(/^.*?:\s*/, '');
+    }
+  }
+
+Pontos a conferir:
+
+Sem dois-pontos nas mensagens de erro: o catch faz err.message.replace(/^.*?:\s*/, ''), que apaga tudo até o primeiro :. Uma mensagem como "Campo obrigatório: nome" apareceria só como "nome". Por isso as mensagens novas não usam :. Mantive o catch intacto.
+Perfil e nome da loja: antes, nome em branco significava "voltar ao nome original da página". Agora é erro, como você pediu, e a validação roda antes de gravar o perfil e a loja, então nada é salvo parcialmente. O subtítulo continua opcional, e vazio ainda volta ao texto original. O Balcão não edita a loja, então não passa por essa validação.
+Preservado: o ajuste de estoque dentro de tx() gerando "Ajuste manual (ADM)", a edição de movimentações, o bloqueio de edição fora do modo ADM, e todas as consultas com ?.
+Sem alteração: motivo, marca e os demais campos opcionais passam por nul(), e tipo === 'mov' não tem campo de texto obrigatório."
